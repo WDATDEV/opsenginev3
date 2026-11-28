@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useSession } from "@/components/shell";
 import { Badge, EmptyRow, Flash, Notice, PageTitle, Panel, Segmented, SkeletonList, Stat, StatGrid, useResource } from "@/components/ui";
@@ -10,6 +11,8 @@ type InvoiceBook = {
   openCents: number;
   paidCents: number;
   readyCents: number;
+  draftCents?: number;
+  pending?: PendingCharge[];
   invoices: {
     id: string;
     number: string;
@@ -19,6 +22,22 @@ type InvoiceBook = {
     amountCents: number;
     lines: { description: string; amountCents: number }[];
   }[];
+};
+
+type PendingCharge = {
+  id: string;
+  jobId: string;
+  jobReference: string;
+  jobTitle: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  rateCents: number;
+  amountCents: number;
+  status: string;
+  priceFrom: string;
+  source: string;
+  work: { employeeName: string; taskName: string; startedAt: string; endedAt: string | null; minutes: number }[];
 };
 
 type View = "open" | "paid" | "all";
@@ -49,7 +68,21 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
     }
   }
 
+  async function approveAll(ids: string[]) {
+    setError(null);
+    setMessage(null);
+    try {
+      for (const id of ids) await post(`/billing/charges/${id}/approve`, {});
+      setMessage(`${ids.length} charge${ids.length === 1 ? "" : "s"} approved.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not approve those charges.");
+    }
+    board.reload();
+  }
+
   const data = board.data;
+  const pending = data?.pending ?? [];
+  const drafts = pending.filter((charge) => charge.status === "draft");
   const list = (data?.invoices ?? []).filter((invoice) => view === "all" || (view === "open" ? invoice.status === "open" : invoice.status !== "open"));
 
   return (
@@ -79,11 +112,37 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
       {board.loading && !data ? <SkeletonList rows={3} /> : null}
       {data ? (
         <>
-          <StatGrid columns={3}>
+          <StatGrid columns={4}>
             <Stat label="Open" value={money(data.openCents)} tone={data.openCents > 0 ? "warn" : undefined} note="still owed" />
             <Stat label="Paid" value={money(data.paidCents)} tone="ok" />
+            <Stat label="Waiting for approval" value={money(data.draftCents ?? 0)} tone={(data.draftCents ?? 0) > 0 ? "warn" : undefined} note="draft charges" />
             <Stat label="Ready to invoice" value={money(data.readyCents)} note="approved charges" />
           </StatGrid>
+          {pending.length > 0 ? (
+            <Panel
+              title="Charges not invoiced yet"
+              count={pending.length}
+              actions={
+                approve && drafts.length > 0 ? (
+                  <button
+                    className="btn btn-sm"
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(`Approve ${drafts.length} draft charge${drafts.length === 1 ? "" : "s"} for ${money(data.draftCents ?? 0)}?`)) void approveAll(drafts.map((charge) => charge.id));
+                    }}
+                  >
+                    Approve all drafts
+                  </button>
+                ) : null
+              }
+            >
+              <ul className="divide-y divide-black/5">
+                {pending.map((charge) => (
+                  <PendingRow key={charge.id} charge={charge} clientId={clientId} canApprove={approve} onApprove={() => void act(`/billing/charges/${charge.id}/approve`)} />
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
           <Panel title="Invoices" count={list.length} actions={<Segmented label="Show invoices" options={VIEWS} value={view} onChange={setView} />}>
             {list.length === 0 ? <EmptyRow title={view === "paid" ? "No paid invoices" : view === "open" ? "No open invoices" : "No invoices yet"}>Invoices appear here once approved charges are billed.</EmptyRow> : null}
             <ul className="divide-y divide-black/5">
@@ -139,5 +198,89 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+function PendingRow({
+  charge,
+  clientId,
+  canApprove,
+  onApprove,
+}: {
+  charge: PendingCharge;
+  clientId: string;
+  canApprove: boolean;
+  onApprove: () => void;
+}) {
+  const hourly = charge.unit === "hour";
+  const math = hourly
+    ? `${charge.quantity} min × ${money(charge.rateCents)} an hour = ${money(charge.amountCents)}`
+    : `${charge.quantity} ${charge.unit}${charge.quantity === 1 ? "" : "s"} × ${money(charge.rateCents)} = ${money(charge.amountCents)}`;
+  // Time is corrected on the job's tasks; prices and counts are checked on its charges.
+  const fixHref = `/clients/${clientId}/jobs?job=${charge.jobId}&tab=${hourly ? "tasks" : "charges"}`;
+  return (
+    <li>
+      <details className="group">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3.5 hover:bg-black/[0.02] sm:px-5 [&::-webkit-details-marker]:hidden">
+          <span className="flex min-w-0 items-center gap-2.5">
+            <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 flex-none text-muted transition-transform group-open:rotate-90" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m8 5 5 5-5 5" />
+            </svg>
+            <span className="min-w-0">
+              <span className="block truncate font-medium">{charge.description}</span>
+              <span className="block text-xs text-muted">
+                <span className="font-mono">{charge.jobReference}</span>
+                {charge.jobTitle ? ` · ${charge.jobTitle}` : ""}
+              </span>
+            </span>
+          </span>
+          <span className="flex items-center gap-3">
+            <Badge tone={charge.status === "draft" ? "warn" : "ok"} dot>
+              {charge.status === "draft" ? "Draft" : "Approved"}
+            </Badge>
+            <span className="font-mono font-medium tabular-nums">{money(charge.amountCents)}</span>
+          </span>
+        </summary>
+        <div className="space-y-3 border-t border-black/5 bg-black/[0.015] px-4 py-3 text-sm sm:px-5">
+          <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[9rem_1fr]">
+            <dt className="text-muted">How it adds up</dt>
+            <dd className="font-mono tabular-nums">{math}</dd>
+            <dt className="text-muted">Price from</dt>
+            <dd>{charge.priceFrom}</dd>
+            <dt className="text-muted">Based on</dt>
+            <dd>{charge.source}</dd>
+          </dl>
+          {charge.work.length > 0 ? (
+            <div>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Time in this charge</p>
+              <ul className="space-y-1">
+                {charge.work.map((stint, index) => (
+                  <li key={`${charge.id}-${index}`} className="flex flex-wrap justify-between gap-x-3">
+                    <span className="min-w-0">
+                      {stint.employeeName} · {stint.taskName}
+                      <span className="text-muted"> · {when(stint.startedAt)}{stint.endedAt ? ` to ${when(stint.endedAt)}` : ""}</span>
+                    </span>
+                    <span className="flex-none font-mono tabular-nums">{stint.minutes} min</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {canApprove && charge.status === "draft" ? (
+              <button className="btn btn-sm btn-primary" type="button" onClick={onApprove}>
+                Approve
+              </button>
+            ) : null}
+            <Link className="btn btn-sm" href={fixHref}>
+              Open {charge.jobReference || "job"} to correct
+            </Link>
+          </div>
+          {charge.status === "approved" ? (
+            <p className="text-xs text-muted">This charge is approved, so it is locked. Changes made on the job no longer change it.</p>
+          ) : null}
+        </div>
+      </details>
+    </li>
   );
 }

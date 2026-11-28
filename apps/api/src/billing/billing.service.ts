@@ -415,13 +415,87 @@ export class BillingService {
       })
       .sort((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime());
     const ready = visibleCharges.filter((charge) => charge.status === "approved" && !charge.invoiceId);
+    const pending = principal.role === "external_customer" ? [] : await this.pendingCharges(chargeRows.filter((charge) => !charge.invoiceId));
     return {
       clientName: client.name,
+      draftCents: pending.filter((charge) => charge.status === "draft").reduce((sum, charge) => sum + charge.amountCents, 0),
+      pending,
       openCents: mapped.filter((invoice) => invoice.status === "open").reduce((sum, invoice) => sum + invoice.amountCents, 0),
       paidCents: mapped.filter((invoice) => invoice.status === "paid").reduce((sum, invoice) => sum + invoice.amountCents, 0),
       readyCents: ready.reduce((sum, charge) => sum + charge.amountCents, 0),
       invoices: mapped,
     };
+  }
+
+  /**
+   * Charges not on an invoice yet, each with how it was worked out: the price used, and for labor
+   * the stints of work it adds up, so a wrong line can be traced to its job and fixed there.
+   */
+  private async pendingCharges(rows: (typeof charges.$inferSelect)[]) {
+    if (rows.length === 0) return [];
+    const orm = this.db.db;
+    const jobIds = [...new Set(rows.map((charge) => charge.jobId))];
+    const segmentIds = rows
+      .filter((charge) => charge.sourceType === "labor" || charge.sourceType === "segment")
+      .flatMap((charge) => charge.sourceId.split(","));
+    const rateIds = [...new Set(rows.map((charge) => charge.rateCardId).filter((id): id is string => Boolean(id)))];
+    const [jobRows, segmentRows, rateRows, people, activities] = await Promise.all([
+      orm.select().from(jobs).where(inArray(jobs.id, jobIds)),
+      segmentIds.length ? orm.select().from(segments).where(inArray(segments.id, segmentIds)) : Promise.resolve([]),
+      rateIds.length ? orm.select().from(rateCards).where(inArray(rateCards.id, rateIds)) : Promise.resolve([]),
+      orm.select({ id: employees.id, name: employees.name }).from(employees),
+      orm.select({ code: activityTypes.code, name: activityTypes.name }).from(activityTypes),
+    ]);
+    const jobById = new Map(jobRows.map((job) => [job.id, job]));
+    const segmentById = new Map(segmentRows.map((segment) => [segment.id, segment]));
+    const rateById = new Map(rateRows.map((rate) => [rate.id, rate]));
+    const nameById = new Map(people.map((person) => [person.id, person.name]));
+    const taskName = new Map(activities.map((activity) => [activity.code, activity.name]));
+    const sources: Record<string, string> = {
+      load: "Unloading count",
+      receipt: "Receiving line",
+      pack: "Packed order",
+      job: "Flat fee on each job",
+    };
+    return rows
+      .map((charge) => {
+        const job = jobById.get(charge.jobId);
+        const rate = charge.rateCardId ? rateById.get(charge.rateCardId) : null;
+        const isLabor = charge.sourceType === "labor" || charge.sourceType === "segment";
+        const work = isLabor
+          ? charge.sourceId
+              .split(",")
+              .map((id) => segmentById.get(id))
+              .filter((segment): segment is typeof segments.$inferSelect => Boolean(segment))
+              .map((segment) => ({
+                employeeName: nameById.get(segment.employeeId) ?? "Someone",
+                taskName: taskName.get(segment.taskCode) ?? segment.taskCode,
+                startedAt: segment.startedAt,
+                endedAt: segment.endedAt,
+                minutes: segment.endedAt
+                  ? Math.max(0, Math.round((segment.endedAt.getTime() - segment.startedAt.getTime()) / 60_000))
+                  : 0,
+              }))
+              .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime())
+          : [];
+        return {
+          id: charge.id,
+          jobId: charge.jobId,
+          jobReference: job?.reference ?? "",
+          jobTitle: job?.title ?? "",
+          description: charge.description,
+          quantity: charge.quantity,
+          unit: charge.unit,
+          rateCents: charge.rateCents,
+          amountCents: charge.amountCents,
+          status: charge.status,
+          priceFrom: rate ? `${rate.label} (client rate)` : isLabor ? "Price set on the task" : "Client rate",
+          source: isLabor ? "Time worked" : sources[charge.sourceType] ?? charge.sourceType,
+          work,
+          createdAt: charge.createdAt,
+        };
+      })
+      .sort((a, b) => a.jobReference.localeCompare(b.jobReference) || a.createdAt.getTime() - b.createdAt.getTime());
   }
 
   async issueInvoice(principal: Principal, clientId: string, jobId?: string) {

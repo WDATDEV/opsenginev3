@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSession } from "@/components/shell";
 import { asCount, Avatar, Badge, CountInput, EmptyRow, Field, Flash, MoreButton, Notice, PageTitle, SearchBox, Segmented, SkeletonList, Stat, StatGrid, usePaged, useResource } from "@/components/ui";
 import { ApiError, BILL_BASES, billBasisLabel, canApproveCharges, canManageJobs, money, post } from "@/lib/api";
@@ -241,6 +241,19 @@ export function JobsBoard({ client }: { client?: { id: string; name: string; cod
   const [view, setView] = useState<JobView>("open");
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [focusId, setFocusId] = useState<string | null>(null);
+
+  // A link such as ?job=<id>&tab=tasks (from Invoices) opens that job on that tab, so a charge can be corrected.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const jobId = params.get("job");
+    if (!jobId) return;
+    const tab = params.get("tab");
+    setExpanded((current) => ({ ...current, [jobId]: true }));
+    if (tab === "crew" || tab === "tasks" || tab === "charges") setJobTabs((current) => ({ ...current, [jobId]: tab }));
+    setView("all");
+    setFocusId(jobId);
+  }, []);
 
   async function act(path: string, body: unknown) {
     setError(null);
@@ -276,6 +289,7 @@ export function JobsBoard({ client }: { client?: { id: string; name: string; cod
   const query = search.trim().toLowerCase();
   const list = jobs.filter(
     (job) =>
+      (!focusId || job.id === focusId) &&
       (view === "all" || (view === "open") === (job.status !== "done")) &&
       (!query || `${job.reference} ${job.title} ${job.clientName} ${job.clientCode}`.toLowerCase().includes(query)),
   );
@@ -376,6 +390,21 @@ export function JobsBoard({ client }: { client?: { id: string; name: string; cod
             <Segmented label="Show jobs" options={JOB_VIEWS} value={view} onChange={setView} />
             <SearchBox value={search} onChange={setSearch} label="Search jobs" placeholder="Search job or client" />
           </div>
+          {focusId ? (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/[0.03] px-3 py-2 text-sm">
+              <span>Showing the job from the charge you opened.</span>
+              <button
+                className="btn btn-sm"
+                type="button"
+                onClick={() => {
+                  setFocusId(null);
+                  window.history.replaceState(null, "", window.location.pathname);
+                }}
+              >
+                Show all jobs
+              </button>
+            </div>
+          ) : null}
           {board.loading && !board.data ? <SkeletonList rows={3} /> : null}
           {board.data && list.length === 0 ? (
             <div className="card">
@@ -590,7 +619,7 @@ export function JobsBoard({ client }: { client?: { id: string; name: string; cod
                             className="btn btn-ghost btn-sm"
                             type="button"
                             onClick={() => {
-                              if (window.confirm(`Close job ${job.reference}? Everyone must be paused first.`)) void act(`/jobs/${job.id}/done`, {});
+                              if (window.confirm(`Close job ${job.reference}? Everyone must be paused first. Its charges are drafted and, if you approve billing, invoiced.`)) void act(`/jobs/${job.id}/done`, {});
                             }}
                           >
                             Close job

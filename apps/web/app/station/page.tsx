@@ -11,8 +11,6 @@ import { api, ApiError, post, when } from "@/lib/api";
 import { shrinkPhoto } from "@/lib/photo";
 import { badgeFromScan } from "@/lib/qr";
 
-// A shared iPad goes back to the scan screen when nobody touches it for this long.
-const IDLE_RESET_MS = 45_000;
 
 // Quick picks for why someone pauses. Keep in step with pauseReasons in packages/contracts.
 const PAUSE_REASONS = [
@@ -318,26 +316,9 @@ function Station({ phone }: { phone: LinkedPhone | null }) {
     if (phone) void load(phone.badgeCode);
   }, [phone?.badgeCode]);
 
-  // Shared iPad: go back to the scan screen after a quiet spell, so the next person never sees someone else.
-  // An employee's own phone stays on them.
+  // The station stays on the person until they press Done (or Not you?). It never times out.
   useEffect(() => {
-    if (!context) {
-      if (!phone) badgeInput.current?.focus();
-      return;
-    }
-    if (phone) return;
-    let timer = setTimeout(reset, IDLE_RESET_MS);
-    const touched = () => {
-      clearTimeout(timer);
-      timer = setTimeout(reset, IDLE_RESET_MS);
-    };
-    window.addEventListener("pointerdown", touched);
-    window.addEventListener("keydown", touched);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("pointerdown", touched);
-      window.removeEventListener("keydown", touched);
-    };
+    if (!context && !phone) badgeInput.current?.focus();
   }, [context]);
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);

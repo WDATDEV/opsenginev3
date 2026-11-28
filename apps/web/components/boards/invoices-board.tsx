@@ -83,6 +83,7 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
   const data = board.data;
   const pending = data?.pending ?? [];
   const drafts = pending.filter((charge) => charge.status === "draft");
+  const approved = pending.filter((charge) => charge.status === "approved");
   const list = (data?.invoices ?? []).filter((invoice) => view === "all" || (view === "open" ? invoice.status === "open" : invoice.status !== "open"));
 
   return (
@@ -118,12 +119,12 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
             <Stat label="Waiting for approval" value={money(data.draftCents ?? 0)} tone={(data.draftCents ?? 0) > 0 ? "warn" : undefined} note="draft charges" />
             <Stat label="Ready to invoice" value={money(data.readyCents)} note="approved charges" />
           </StatGrid>
-          {pending.length > 0 ? (
+          {drafts.length > 0 ? (
             <Panel
-              title="Charges not invoiced yet"
-              count={pending.length}
+              title="Waiting for approval"
+              count={drafts.length}
               actions={
-                approve && drafts.length > 0 ? (
+                approve ? (
                   <button
                     className="btn btn-sm"
                     type="button"
@@ -131,14 +132,42 @@ export function InvoicesBoard({ clientId }: { clientId: string }) {
                       if (window.confirm(`Approve ${drafts.length} draft charge${drafts.length === 1 ? "" : "s"} for ${money(data.draftCents ?? 0)}?`)) void approveAll(drafts.map((charge) => charge.id));
                     }}
                   >
-                    Approve all drafts
+                    Approve all
                   </button>
                 ) : null
               }
             >
               <ul className="divide-y divide-black/5">
-                {pending.map((charge) => (
+                {drafts.map((charge) => (
                   <PendingRow key={charge.id} charge={charge} clientId={clientId} canApprove={approve} onApprove={() => void act(`/billing/charges/${charge.id}/approve`)} />
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
+          {approved.length > 0 ? (
+            <Panel
+              title="Approved, ready to invoice"
+              count={approved.length}
+              actions={
+                approve ? (
+                  <button
+                    className="btn btn-sm btn-primary"
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm(`Make one invoice for ${money(data.readyCents)} of approved charges?`)) void act(`/clients/${clientId}/invoices`);
+                    }}
+                  >
+                    Make invoice · {money(data.readyCents)}
+                  </button>
+                ) : null
+              }
+            >
+              <p className="border-b border-black/5 px-4 py-2.5 text-sm text-muted sm:px-5">
+                These are approved and go on the next invoice. They leave this list once Make invoice is pressed.
+              </p>
+              <ul className="divide-y divide-black/5">
+                {approved.map((charge) => (
+                  <PendingRow key={charge.id} charge={charge} clientId={clientId} canApprove={approve} onApprove={() => undefined} />
                 ))}
               </ul>
             </Panel>

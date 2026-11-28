@@ -327,7 +327,19 @@ export class BillingService {
     assertClientVisible(principal, charge.clientId);
     if (charge.status === "approved") return { message: "That charge is already approved." };
     await this.db.db.update(charges).set({ status: "approved" }).where(eq(charges.id, charge.id));
-    return { message: "Charge approved." };
+    // A closed job whose last draft is now approved is billed straight away, as closing it would.
+    const [job] = await this.db.db.select().from(jobs).where(eq(jobs.id, charge.jobId)).limit(1);
+    if (job?.status !== "done") return { message: "Charge approved." };
+    const drafts = await this.db.db
+      .select({ id: charges.id })
+      .from(charges)
+      .where(and(eq(charges.jobId, job.id), eq(charges.status, "draft"), isNull(charges.invoiceId)))
+      .limit(1);
+    if (drafts.length > 0) return { message: "Charge approved." };
+    const [client] = await this.db.db.select().from(clientRecords).where(eq(clientRecords.id, job.clientId)).limit(1);
+    if (!client || !enabledServiceList(client.enabledServices).includes("invoices")) return { message: "Charge approved." };
+    const invoice = await this.issueInvoice(principal, job.clientId, job.id).catch(() => null);
+    return { message: invoice ? `Charge approved. ${job.reference} is closed, so ${invoice.message}` : "Charge approved." };
   }
 
   async summary(principal: Principal, clientId: string) {
